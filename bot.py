@@ -384,6 +384,7 @@ async def menu_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if text == "🎵 Audio Download":
             context.user_data["download_type"] = "audio"
             message = "🎵 Please paste your audio link here."
+
         else:
             context.user_data["download_type"] = "video"
             message = "🎬 Please paste your video link here."
@@ -393,13 +394,30 @@ async def menu_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
             resize_keyboard=True
         )
 
-        await update.message.reply_text(
+        prompt = await update.message.reply_text(
             message,
             reply_markup=keyboard
         )
 
+        context.user_data["link_prompt_message_id"] = prompt.message_id
+
     elif text == "↩️ Main Menu":
+
         context.user_data.pop("download_type", None)
+
+        prompt_id = context.user_data.pop(
+            "link_prompt_message_id", None
+        )
+
+        if prompt_id:
+            try:
+                await context.bot.delete_message(
+                    chat_id=update.effective_chat.id,
+                    message_id=prompt_id,
+                )
+            except Exception:
+                pass
+
         await start(update, context)
 
     elif text == "💎 Premium Plans":
@@ -412,54 +430,56 @@ async def menu_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # RECEIVE LINK
 # =========================
 
-async def receive_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def menu_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
-    url = update.message.text.strip()
+    text = update.message.text
 
-    download_type = context.user_data.get("download_type")
+    if text in ("🎵 Audio Download", "🎬 Video Download"):
 
-    if download_type not in ("audio", "video"):
-        await update.message.reply_text(
-            "⚠️ Please select Audio Download or Video Download first."
-        )
-        return
+        if text == "🎵 Audio Download":
+            context.user_data["download_type"] = "audio"
+            message = "🎵 Please paste your audio link here."
 
-    if not valid_url(url):
-        await update.message.reply_text(
-            "❌ Please send a valid public HTTP or HTTPS link."
-        )
-        return
+        else:
+            context.user_data["download_type"] = "video"
+            message = "🎬 Please paste your video link here."
 
-    user_id = update.effective_user.id
-
-    save_url(user_id, url)
-
-    context.user_data.pop("download_type", None)
-
-    if download_type == "audio":
-
-        success = await deliver(
-            context,
-            update.effective_chat.id,
-            url,
-            audio=True,
+        keyboard = ReplyKeyboardMarkup(
+            [["↩️ Main Menu"]],
+            resize_keyboard=True
         )
 
-        if success:
-            clear_url(user_id)
-
-    elif download_type == "video":
-
-        keyboard = InlineKeyboardMarkup([[
-            InlineKeyboardButton("360p", callback_data="quality_360"),
-            InlineKeyboardButton("480p", callback_data="quality_480"),
-            InlineKeyboardButton("720p", callback_data="quality_720"),
-        ]])
-
-        await update.message.reply_text(
-            "✅ Link received!\n\nChoose your video quality:",
-            reply_markup=keyboard,
+        prompt = await update.message.reply_text(
+            message,
+            reply_markup=keyboard
         )
+
+        context.user_data["link_prompt_message_id"] = prompt.message_id
+
+    elif text == "↩️ Main Menu":
+
+        context.user_data.pop("download_type", None)
+
+        prompt_id = context.user_data.pop(
+            "link_prompt_message_id", None
+        )
+
+        if prompt_id:
+            try:
+                await context.bot.delete_message(
+                    chat_id=update.effective_chat.id,
+                    message_id=prompt_id,
+                )
+            except Exception:
+                pass
+
+        await start(update, context)
+
+    elif text == "💎 Premium Plans":
+        await plans_command(update, context)
+
+    elif text == "👤 My Account":
+        await myplan(update, context)
 # =========================
 # AUDIO / VIDEO CHOICE
 # =========================

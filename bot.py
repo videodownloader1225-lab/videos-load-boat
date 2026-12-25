@@ -384,7 +384,6 @@ async def menu_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if text == "🎵 Audio Download":
             context.user_data["download_type"] = "audio"
             message = "🎵 Please paste your audio link here."
-
         else:
             context.user_data["download_type"] = "video"
             message = "🎬 Please paste your video link here."
@@ -400,55 +399,14 @@ async def menu_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
     elif text == "↩️ Main Menu":
-
-    context.user_data.pop("download_type", None)
-
-    await start(update, context)
+        context.user_data.pop("download_type", None)
+        await start(update, context)
 
     elif text == "💎 Premium Plans":
-
         await plans_command(update, context)
 
     elif text == "👤 My Account":
-
-        await myplan(update, context)async def menu_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
-
-    text = update.message.text
-
-    if text in ("🎵 Audio Download", "🎬 Video Download"):
-
-        if text == "🎵 Audio Download":
-            context.user_data["download_type"] = "audio"
-            message = "🎵 Please paste your audio link here."
-
-        else:
-            context.user_data["download_type"] = "video"
-            message = "🎬 Please paste your video link here."
-
-        keyboard = ReplyKeyboardMarkup(
-            [["↩️ Main Menu"]],
-            resize_keyboard=True
-        )
-
-        await update.message.reply_text(
-            message,
-            reply_markup=keyboard
-        )
-
-    elif text == "↩️ Main Menu":
-
-    context.user_data.pop("download_type", None)
-
-    await start(update, context)
-
-    elif text == "💎 Premium Plans":
-
-        await plans_command(update, context)
-
-    elif text == "👤 My Account":
-
         await myplan(update, context)
-
 
 # =========================
 # RECEIVE LINK

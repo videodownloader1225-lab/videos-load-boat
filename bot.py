@@ -403,11 +403,11 @@ async def menu_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     elif text == "↩️ Main Menu":
 
-        context.user_data.pop("download_type", None)
+    context.user_data.pop("download_type", None)
+    context.user_data.pop("link_prompt_message_id", None)
 
-        prompt_id = context.user_data.pop(
-            "link_prompt_message_id", None
-        )
+    await start(update, context)
+    return
 
         if prompt_id:
             try:

@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import yt_dlp
-
+print("YT-DLP VERSION:", yt_dlp.version.__version__)
 from telegram import (
     Update,
     InlineKeyboardButton,

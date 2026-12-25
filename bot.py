@@ -401,7 +401,45 @@ async def menu_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     elif text == "↩️ Main Menu":
 
-        await start(update, context)
+    context.user_data.pop("download_type", None)
+
+    await start(update, context)
+
+    elif text == "💎 Premium Plans":
+
+        await plans_command(update, context)
+
+    elif text == "👤 My Account":
+
+        await myplan(update, context)async def menu_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
+
+    text = update.message.text
+
+    if text in ("🎵 Audio Download", "🎬 Video Download"):
+
+        if text == "🎵 Audio Download":
+            context.user_data["download_type"] = "audio"
+            message = "🎵 Please paste your audio link here."
+
+        else:
+            context.user_data["download_type"] = "video"
+            message = "🎬 Please paste your video link here."
+
+        keyboard = ReplyKeyboardMarkup(
+            [["↩️ Main Menu"]],
+            resize_keyboard=True
+        )
+
+        await update.message.reply_text(
+            message,
+            reply_markup=keyboard
+        )
+
+    elif text == "↩️ Main Menu":
+
+    context.user_data.pop("download_type", None)
+
+    await start(update, context)
 
     elif text == "💎 Premium Plans":
 
@@ -420,32 +458,50 @@ async def receive_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     url = update.message.text.strip()
 
-    if not valid_url(url):
+    download_type = context.user_data.get("download_type")
 
+    if download_type not in ("audio", "video"):
+        await update.message.reply_text(
+            "⚠️ Please select Audio Download or Video Download first."
+        )
+        return
+
+    if not valid_url(url):
         await update.message.reply_text(
             "❌ Please send a valid public HTTP or HTTPS link."
         )
         return
 
-    save_url(update.effective_user.id, url)
+    user_id = update.effective_user.id
 
-    keyboard = InlineKeyboardMarkup([[
-        InlineKeyboardButton(
-            "🎵 Audio — Free",
-            callback_data="audio",
-        ),
-        InlineKeyboardButton(
-            "🎬 Video",
-            callback_data="video",
-        ),
-    ]])
+    save_url(user_id, url)
 
-    await update.message.reply_text(
-        "✅ Link received!\n\nWhat would you like to download?",
-        reply_markup=keyboard,
-    )
+    context.user_data.pop("download_type", None)
 
+    if download_type == "audio":
 
+        success = await deliver(
+            context,
+            update.effective_chat.id,
+            url,
+            audio=True,
+        )
+
+        if success:
+            clear_url(user_id)
+
+    elif download_type == "video":
+
+        keyboard = InlineKeyboardMarkup([[
+            InlineKeyboardButton("360p", callback_data="quality_360"),
+            InlineKeyboardButton("480p", callback_data="quality_480"),
+            InlineKeyboardButton("720p", callback_data="quality_720"),
+        ]])
+
+        await update.message.reply_text(
+            "✅ Link received!\n\nChoose your video quality:",
+            reply_markup=keyboard,
+        )
 # =========================
 # AUDIO / VIDEO CHOICE
 # =========================
@@ -1013,7 +1069,7 @@ def main():
     app.add_handler(
         MessageHandler(
             filters.Regex(
-                r"^(🎵 Audio Download|🎬 Video Download|💎 Premium Plans|👤 My Account)$"
+                r"^(🎵 Audio Download|🎬 Video Download|💎 Premium Plans|👤 My Account|↩️ Main Menu)$"
             ),
             menu_buttons,
         )

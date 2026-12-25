@@ -10,7 +10,9 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import yt_dlp
+
 print("YT-DLP VERSION:", yt_dlp.version.__version__)
+
 from telegram import (
     Update,
     InlineKeyboardButton,
@@ -62,6 +64,7 @@ def connect():
 
 def setup_db():
     with connect() as con:
+
         con.execute("""
             CREATE TABLE IF NOT EXISTS users (
                 user_id INTEGER PRIMARY KEY,
@@ -94,7 +97,6 @@ def setup_db():
             )
         """)
 
-        # Migrate existing databases safely.
         pending_columns = {
             row[1] for row in
             con.execute("PRAGMA table_info(pending)").fetchall()
@@ -117,7 +119,9 @@ def setup_db():
 
 
 def get_user(user_id):
+
     with connect() as con:
+
         con.execute(
             "INSERT OR IGNORE INTO users(user_id) VALUES(?)",
             (user_id,),
@@ -130,7 +134,9 @@ def get_user(user_id):
 
 
 def save_url(user_id, url):
+
     with connect() as con:
+
         con.execute(
             """
             INSERT OR REPLACE INTO pending(user_id, url, quality)
@@ -141,7 +147,9 @@ def save_url(user_id, url):
 
 
 def get_url(user_id):
+
     with connect() as con:
+
         row = con.execute(
             "SELECT url FROM pending WHERE user_id=?",
             (user_id,),
@@ -151,7 +159,9 @@ def get_url(user_id):
 
 
 def save_quality(user_id, quality):
+
     with connect() as con:
+
         con.execute(
             "UPDATE pending SET quality=? WHERE user_id=?",
             (quality, user_id),
@@ -159,7 +169,9 @@ def save_quality(user_id, quality):
 
 
 def get_pending(user_id):
+
     with connect() as con:
+
         return con.execute(
             "SELECT url, quality FROM pending WHERE user_id=?",
             (user_id,),
@@ -167,7 +179,9 @@ def get_pending(user_id):
 
 
 def clear_url(user_id):
+
     with connect() as con:
+
         con.execute(
             "DELETE FROM pending WHERE user_id=?",
             (user_id,),
@@ -179,7 +193,9 @@ def clear_url(user_id):
 # =========================
 
 def valid_url(url):
+
     try:
+
         p = urlparse(url)
 
         return (
@@ -248,6 +264,7 @@ def download_media(url, audio=False, quality=720):
         ]
 
         if audio:
+
             files = [
                 f for f in files
                 if f.suffix.lower() == ".mp3"
@@ -344,6 +361,25 @@ async def deliver(
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
+    # Reset selected download mode when returning to Main Menu.
+    context.user_data.pop("download_type", None)
+
+    prompt_id = context.user_data.pop(
+        "link_prompt_message_id", None
+    )
+
+    if prompt_id:
+
+        try:
+
+            await context.bot.delete_message(
+                chat_id=update.effective_chat.id,
+                message_id=prompt_id,
+            )
+
+        except Exception:
+            pass
+
     keyboard = [
         ["🎵 Audio Download", "🎬 Video Download"],
         ["💎 Premium Plans", "👤 My Account"],
@@ -381,50 +417,43 @@ async def menu_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if text in ("🎵 Audio Download", "🎬 Video Download"):
 
+        # Clear any old prompt reference.
+        context.user_data.pop("link_prompt_message_id", None)
+
         if text == "🎵 Audio Download":
+
             context.user_data["download_type"] = "audio"
             message = "🎵 Please paste your audio link here."
 
         else:
+
             context.user_data["download_type"] = "video"
             message = "🎬 Please paste your video link here."
 
         keyboard = ReplyKeyboardMarkup(
             [["↩️ Main Menu"]],
-            resize_keyboard=True
+            resize_keyboard=True,
         )
 
         prompt = await update.message.reply_text(
             message,
-            reply_markup=keyboard
+            reply_markup=keyboard,
         )
 
         context.user_data["link_prompt_message_id"] = prompt.message_id
 
     elif text == "↩️ Main Menu":
 
-        context.user_data.pop("download_type", None)
-        context.user_data.pop("link_prompt_message_id", None)
-
-        await start(update, context)
-        return
-
-        if prompt_id:
-            try:
-                await context.bot.delete_message(
-                    chat_id=update.effective_chat.id,
-                    message_id=prompt_id,
-                )
-            except Exception:
-                pass
-
         await start(update, context)
 
     elif text == "💎 Premium Plans":
+
         await plans_command(update, context)
 
     elif text == "👤 My Account":
+
         await myplan(update, context)
+
 
 # =========================
 # RECEIVE LINK
@@ -437,15 +466,19 @@ async def receive_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
     download_type = context.user_data.get("download_type")
 
     if download_type not in ("audio", "video"):
+
         await update.message.reply_text(
             "⚠️ Please select Audio Download or Video Download first."
         )
+
         return
 
     if not valid_url(url):
+
         await update.message.reply_text(
             "❌ Please send a valid public HTTP or HTTPS link."
         )
+
         return
 
     user_id = update.effective_user.id
@@ -458,12 +491,16 @@ async def receive_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
     if prompt_id:
+
         try:
+
             await context.bot.delete_message(
                 chat_id=update.effective_chat.id,
                 message_id=prompt_id,
             )
+
         except Exception as error:
+
             print("Prompt delete error:", repr(error))
 
     # Keep download_type active until Main Menu is pressed.
@@ -492,6 +529,8 @@ async def receive_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "✅ Link received!\n\nChoose your video quality:",
             reply_markup=keyboard,
         )
+
+
 # =========================
 # AUDIO / VIDEO CHOICE
 # =========================
@@ -511,6 +550,7 @@ async def download_choice(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.message.reply_text(
             "Please send your link again."
         )
+
         return
 
     if choice == "audio":
@@ -585,6 +625,7 @@ async def quality_choice(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.message.reply_text(
             "Your link has expired. Please send it again."
         )
+
         return
 
     url, old_quality = pending
@@ -639,6 +680,7 @@ async def quality_choice(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not premium:
 
             with connect() as con:
+
                 con.execute(
                     """
                     UPDATE users
@@ -669,6 +711,7 @@ async def buy_single(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.message.reply_text(
             "Please send your video link again."
         )
+
         return
 
     url, quality = pending
@@ -676,6 +719,7 @@ async def buy_single(update: Update, context: ContextTypes.DEFAULT_TYPE):
     token = uuid.uuid4().hex
 
     with connect() as con:
+
         con.execute(
             """
             INSERT INTO purchases(token, user_id, url, quality)
@@ -767,6 +811,7 @@ async def precheckout(update: Update, context: ContextTypes.DEFAULT_TYPE):
         token = payload.split(":", 1)[1]
 
         with connect() as con:
+
             row = con.execute(
                 "SELECT user_id FROM purchases WHERE token=?",
                 (token,),
@@ -792,6 +837,7 @@ async def precheckout(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
 
         except (ValueError, KeyError):
+
             valid = False
 
     await q.answer(
@@ -846,6 +892,7 @@ async def successful_payment(update: Update, context: ContextTypes.DEFAULT_TYPE)
             ).fetchone()
 
             if row and row[0] == user_id:
+
                 con.execute(
                     "DELETE FROM purchases WHERE token=?",
                     (token,),
@@ -862,6 +909,7 @@ async def successful_payment(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 "Payment received, but purchase verification failed. "
                 "Please contact support."
             )
+
             return
 
         await update.message.reply_text(
@@ -892,6 +940,7 @@ async def successful_payment(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 payment.currency != "XTR"
                 or payment.total_amount != PLANS[str(days)][1]
             ):
+
                 raise ValueError()
 
         except ValueError:
@@ -900,6 +949,7 @@ async def successful_payment(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 "Payment received, but the plan could not be verified. "
                 "Please contact support."
             )
+
             return
 
         now = int(time.time())
@@ -1056,6 +1106,7 @@ def main():
         )
     )
 
+    # Main menu handler must come before the general text handler.
     app.add_handler(
         MessageHandler(
             filters.Regex(

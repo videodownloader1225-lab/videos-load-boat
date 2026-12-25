@@ -430,56 +430,68 @@ async def menu_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # RECEIVE LINK
 # =========================
 
-async def menu_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def receive_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
-    text = update.message.text
+    url = update.message.text.strip()
 
-    if text in ("🎵 Audio Download", "🎬 Video Download"):
+    download_type = context.user_data.get("download_type")
 
-        if text == "🎵 Audio Download":
-            context.user_data["download_type"] = "audio"
-            message = "🎵 Please paste your audio link here."
+    if download_type not in ("audio", "video"):
+        await update.message.reply_text(
+            "⚠️ Please select Audio Download or Video Download first."
+        )
+        return
 
-        else:
-            context.user_data["download_type"] = "video"
-            message = "🎬 Please paste your video link here."
+    if not valid_url(url):
+        await update.message.reply_text(
+            "❌ Please send a valid public HTTP or HTTPS link."
+        )
+        return
 
-        keyboard = ReplyKeyboardMarkup(
-            [["↩️ Main Menu"]],
-            resize_keyboard=True
+    user_id = update.effective_user.id
+
+    save_url(user_id, url)
+
+    # Delete the link request message after receiving a valid link.
+    prompt_id = context.user_data.pop(
+        "link_prompt_message_id", None
+    )
+
+    if prompt_id:
+        try:
+            await context.bot.delete_message(
+                chat_id=update.effective_chat.id,
+                message_id=prompt_id,
+            )
+        except Exception as error:
+            print("Prompt delete error:", repr(error))
+
+    # Keep download_type active until Main Menu is pressed.
+
+    if download_type == "audio":
+
+        success = await deliver(
+            context,
+            update.effective_chat.id,
+            url,
+            audio=True,
         )
 
-        prompt = await update.message.reply_text(
-            message,
-            reply_markup=keyboard
+        if success:
+            clear_url(user_id)
+
+    elif download_type == "video":
+
+        keyboard = InlineKeyboardMarkup([[
+            InlineKeyboardButton("360p", callback_data="quality_360"),
+            InlineKeyboardButton("480p", callback_data="quality_480"),
+            InlineKeyboardButton("720p", callback_data="quality_720"),
+        ]])
+
+        await update.message.reply_text(
+            "✅ Link received!\n\nChoose your video quality:",
+            reply_markup=keyboard,
         )
-
-        context.user_data["link_prompt_message_id"] = prompt.message_id
-
-    elif text == "↩️ Main Menu":
-
-        context.user_data.pop("download_type", None)
-
-        prompt_id = context.user_data.pop(
-            "link_prompt_message_id", None
-        )
-
-        if prompt_id:
-            try:
-                await context.bot.delete_message(
-                    chat_id=update.effective_chat.id,
-                    message_id=prompt_id,
-                )
-            except Exception:
-                pass
-
-        await start(update, context)
-
-    elif text == "💎 Premium Plans":
-        await plans_command(update, context)
-
-    elif text == "👤 My Account":
-        await myplan(update, context)
 # =========================
 # AUDIO / VIDEO CHOICE
 # =========================

@@ -134,7 +134,6 @@ def download_media(url, audio=False):
         "quiet": True,
         "no_warnings": True,
         "socket_timeout": 30,
-        "max_filesize": MAX_FILE_SIZE,
     }
 
     if audio:
@@ -143,11 +142,12 @@ def download_media(url, audio=False):
             "postprocessors": [{
                 "key": "FFmpegExtractAudio",
                 "preferredcodec": "mp3",
-                "preferredquality": "192",
+                "preferredquality": "128",
             }],
         })
     else:
         options.update({
+            "max_filesize": MAX_FILE_SIZE,
             "format": "best[height<=720]/best",
             "merge_output_format": "mp4",
         })

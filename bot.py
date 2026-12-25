@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import yt_dlp
+
 from telegram import (
     Update,
     InlineKeyboardButton,
@@ -17,6 +18,7 @@ from telegram import (
     ReplyKeyboardMarkup,
     LabeledPrice,
 )
+
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -27,13 +29,17 @@ from telegram.ext import (
     filters,
 )
 
+
+# =========================
+# SETTINGS
+# =========================
+
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 DB_PATH = os.getenv("DB_PATH", "/data/bot_data.sqlite3")
 
 MAX_FILE_SIZE = 45 * 1024 * 1024
 SINGLE_VIDEO_PRICE = 7
 
-# Example prices. You can change these later.
 PLANS = {
     "7": (7, 50),
     "30": (30, 150),
@@ -41,8 +47,14 @@ PLANS = {
     "365": (365, 1200),
 }
 
+VIDEO_QUALITIES = (360, 480, 720)
+
 os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
 
+
+# =========================
+# DATABASE
+# =========================
 
 def connect():
     return sqlite3.connect(DB_PATH)
@@ -57,25 +69,51 @@ def setup_db():
                 premium_until INTEGER NOT NULL DEFAULT 0
             )
         """)
+
         con.execute("""
             CREATE TABLE IF NOT EXISTS pending (
                 user_id INTEGER PRIMARY KEY,
-                url TEXT NOT NULL
+                url TEXT NOT NULL,
+                quality INTEGER NOT NULL DEFAULT 720
             )
         """)
+
         con.execute("""
             CREATE TABLE IF NOT EXISTS purchases (
                 token TEXT PRIMARY KEY,
                 user_id INTEGER NOT NULL,
-                url TEXT NOT NULL
+                url TEXT NOT NULL,
+                quality INTEGER NOT NULL DEFAULT 720
             )
         """)
+
         con.execute("""
             CREATE TABLE IF NOT EXISTS payments (
                 charge_id TEXT PRIMARY KEY,
                 user_id INTEGER NOT NULL
             )
         """)
+
+        # Migrate existing databases safely.
+        pending_columns = {
+            row[1] for row in
+            con.execute("PRAGMA table_info(pending)").fetchall()
+        }
+
+        if "quality" not in pending_columns:
+            con.execute(
+                "ALTER TABLE pending ADD COLUMN quality INTEGER NOT NULL DEFAULT 720"
+            )
+
+        purchase_columns = {
+            row[1] for row in
+            con.execute("PRAGMA table_info(purchases)").fetchall()
+        }
+
+        if "quality" not in purchase_columns:
+            con.execute(
+                "ALTER TABLE purchases ADD COLUMN quality INTEGER NOT NULL DEFAULT 720"
+            )
 
 
 def get_user(user_id):
@@ -84,6 +122,7 @@ def get_user(user_id):
             "INSERT OR IGNORE INTO users(user_id) VALUES(?)",
             (user_id,),
         )
+
         return con.execute(
             "SELECT free_videos, premium_until FROM users WHERE user_id=?",
             (user_id,),
@@ -93,7 +132,10 @@ def get_user(user_id):
 def save_url(user_id, url):
     with connect() as con:
         con.execute(
-            "INSERT OR REPLACE INTO pending(user_id,url) VALUES(?,?)",
+            """
+            INSERT OR REPLACE INTO pending(user_id, url, quality)
+            VALUES(?, ?, 720)
+            """,
             (user_id, url),
         )
 
@@ -104,28 +146,59 @@ def get_url(user_id):
             "SELECT url FROM pending WHERE user_id=?",
             (user_id,),
         ).fetchone()
+
         return row[0] if row else None
+
+
+def save_quality(user_id, quality):
+    with connect() as con:
+        con.execute(
+            "UPDATE pending SET quality=? WHERE user_id=?",
+            (quality, user_id),
+        )
+
+
+def get_pending(user_id):
+    with connect() as con:
+        return con.execute(
+            "SELECT url, quality FROM pending WHERE user_id=?",
+            (user_id,),
+        ).fetchone()
 
 
 def clear_url(user_id):
     with connect() as con:
-        con.execute("DELETE FROM pending WHERE user_id=?", (user_id,))
+        con.execute(
+            "DELETE FROM pending WHERE user_id=?",
+            (user_id,),
+        )
 
+
+# =========================
+# URL VALIDATION
+# =========================
 
 def valid_url(url):
     try:
         p = urlparse(url)
+
         return (
             p.scheme in ("http", "https")
             and bool(p.hostname)
             and not any(c.isspace() for c in url)
         )
+
     except Exception:
         return False
 
 
-def download_media(url, audio=False):
-    folder = tempfile.mkdtemp(prefix="videos_load_")
+# =========================
+# DOWNLOAD ENGINE
+# =========================
+
+def download_media(url, audio=False, quality=720):
+
+    folder = tempfile.mkdtemp(prefix="link2download_")
     output = os.path.join(folder, "media.%(ext)s")
 
     options = {
@@ -134,25 +207,38 @@ def download_media(url, audio=False):
         "quiet": True,
         "no_warnings": True,
         "socket_timeout": 30,
+        "retries": 2,
+        "fragment_retries": 2,
     }
 
     if audio:
+
         options.update({
             "format": "bestaudio/best",
+
             "postprocessors": [{
                 "key": "FFmpegExtractAudio",
                 "preferredcodec": "mp3",
                 "preferredquality": "128",
             }],
         })
+
     else:
+
+        if quality not in VIDEO_QUALITIES:
+            raise ValueError("Invalid video quality.")
+
         options.update({
-            "max_filesize": MAX_FILE_SIZE,
-            "format": "best[height<=720]/best",
+            "format": (
+                f"best[height<={quality}][filesize<45M]/"
+                f"best[height<={quality}]/"
+                "best"
+            ),
             "merge_output_format": "mp4",
         })
 
     try:
+
         with yt_dlp.YoutubeDL(options) as ydl:
             ydl.download([url])
 
@@ -161,13 +247,21 @@ def download_media(url, audio=False):
             if f.is_file() and f.stat().st_size > 0
         ]
 
+        if audio:
+            files = [
+                f for f in files
+                if f.suffix.lower() == ".mp3"
+            ]
+
         if not files:
-            raise RuntimeError("No file was downloaded.")
+            raise RuntimeError("No suitable media file was created.")
 
         path = max(files, key=lambda f: f.stat().st_size)
 
         if path.stat().st_size > MAX_FILE_SIZE:
-            raise RuntimeError("File exceeds the size limit.")
+            raise RuntimeError(
+                "The final file is larger than the 45 MB limit."
+            )
 
         return folder, str(path)
 
@@ -176,211 +270,404 @@ def download_media(url, audio=False):
         raise
 
 
-async def deliver(context, chat_id, url, audio=False):
+# =========================
+# SEND DOWNLOAD
+# =========================
+
+async def deliver(
+    context,
+    chat_id,
+    url,
+    audio=False,
+    quality=720,
+):
+
     folder = None
+
     try:
+
         folder, path = await asyncio.to_thread(
-            download_media, url, audio
+            download_media,
+            url,
+            audio,
+            quality,
         )
 
         with open(path, "rb") as media:
+
             if audio:
+
                 await context.bot.send_audio(
                     chat_id=chat_id,
                     audio=media,
-                    caption="🎵 Your audio is ready!",
+                    caption="🎵 Your MP3 audio is ready!",
                 )
+
             else:
+
                 await context.bot.send_video(
                     chat_id=chat_id,
                     video=media,
-                    caption="🎬 Your video is ready!",
+                    caption=f"🎬 Your {quality}p video is ready!",
                 )
+
         return True
 
     except Exception as error:
-        print("Download error:", error)
+
+        print("Download error:", repr(error))
+
         await context.bot.send_message(
             chat_id=chat_id,
             text=(
-                "Sorry, this download failed. "
-                "The link may be unsupported, restricted, "
-                "or the file may be too large."
+                "❌ Download failed.\n\n"
+                "Possible reasons:\n"
+                "• Website does not support downloading.\n"
+                "• Video requires login or restricted access.\n"
+                "• File exceeds 45 MB.\n"
+                "• Video format is unavailable.\n\n"
+                "Please try another link or quality."
             ),
         )
+
         return False
 
     finally:
+
         if folder:
             shutil.rmtree(folder, ignore_errors=True)
 
 
+# =========================
+# START MENU
+# =========================
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+
     keyboard = [
         ["🎵 Audio Download", "🎬 Video Download"],
         ["💎 Premium Plans", "👤 My Account"],
     ]
 
     await update.message.reply_text(
-        "🎬 VIDEOS LOAD BOT\n"
+        "🚀 LINK2DOWNLOAD\n"
         "━━━━━━━━━━━━━━━━━━\n\n"
         "Welcome! 👋\n"
-        "Download your favourite videos and audio easily.\n\n"
-        "🎵 Audio Download\n"
+        "Download audio and videos from supported websites.\n\n"
+        "🎵 AUDIO DOWNLOAD\n"
         "✅ Free and unlimited\n\n"
-        "🎬 Video Download\n"
+        "🎬 VIDEO DOWNLOAD\n"
         "🎁 First 2 videos free for lifetime\n"
-        "⭐ After that: 7 Stars per video\n\n"
-        "💎 Premium Membership\n"
-        "Unlimited videos while your plan is active.\n\n"
-        "Choose an option below to get started!",
+        "⭐ After that: 7 Stars per video\n"
+        "🎞️ Choose 360p, 480p or 720p\n"
+        "📦 Maximum file size: 45 MB\n\n"
+        "💎 PREMIUM MEMBERSHIP\n"
+        "Unlimited video downloads while active.\n\n"
+        "Choose an option below!",
         reply_markup=ReplyKeyboardMarkup(
             keyboard,
-            resize_keyboard=True
-        )
+            resize_keyboard=True,
+        ),
     )
+
+
+# =========================
+# MAIN MENU BUTTONS
+# =========================
+
 async def menu_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
+
     text = update.message.text
 
-    if text in ["🎵 Audio Download", "🎬 Video Download"]:
+    if text in ("🎵 Audio Download", "🎬 Video Download"):
+
         await update.message.reply_text(
             "🔗 Please send your video link first.\n\n"
-            "After receiving the link, I'll show you Audio and Video options."
+            "Then choose whether you want audio or video."
         )
 
     elif text == "💎 Premium Plans":
+
         await plans_command(update, context)
 
     elif text == "👤 My Account":
+
         await myplan(update, context)
-        
+
+
+# =========================
+# RECEIVE LINK
+# =========================
+
 async def receive_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
+
     url = update.message.text.strip()
 
     if not valid_url(url):
-        await update.message.reply_text("Please send a valid public http or https link.")
+
+        await update.message.reply_text(
+            "❌ Please send a valid public HTTP or HTTPS link."
+        )
         return
 
     save_url(update.effective_user.id, url)
 
     keyboard = InlineKeyboardMarkup([[
-        InlineKeyboardButton("🎵 Audio — Free", callback_data="audio"),
-        InlineKeyboardButton("🎬 Video", callback_data="video"),
+        InlineKeyboardButton(
+            "🎵 Audio — Free",
+            callback_data="audio",
+        ),
+        InlineKeyboardButton(
+            "🎬 Video",
+            callback_data="video",
+        ),
     ]])
 
     await update.message.reply_text(
-        "Link received! What would you like to download?",
+        "✅ Link received!\n\nWhat would you like to download?",
         reply_markup=keyboard,
     )
 
 
+# =========================
+# AUDIO / VIDEO CHOICE
+# =========================
+
 async def download_choice(update: Update, context: ContextTypes.DEFAULT_TYPE):
+
     query = update.callback_query
     await query.answer()
 
     user_id = query.from_user.id
     choice = query.data
+
     url = get_url(user_id)
 
     if not url:
-        await query.message.reply_text("Please send your link again.")
+
+        await query.message.reply_text(
+            "Please send your link again."
+        )
         return
+
+    if choice == "audio":
+
+        await query.message.reply_text(
+            "⏳ Extracting audio from your video..."
+        )
+
+        success = await deliver(
+            context,
+            query.message.chat_id,
+            url,
+            audio=True,
+        )
+
+        if success:
+            clear_url(user_id)
+
+        return
+
+    if choice == "video":
+
+        keyboard = InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton(
+                    "360p",
+                    callback_data="quality_360",
+                ),
+                InlineKeyboardButton(
+                    "480p",
+                    callback_data="quality_480",
+                ),
+            ],
+            [
+                InlineKeyboardButton(
+                    "720p HD",
+                    callback_data="quality_720",
+                ),
+            ],
+        ])
+
+        await query.message.reply_text(
+            "🎬 Choose your video quality:\n\n"
+            "360p — Smaller file\n"
+            "480p — Standard quality\n"
+            "720p — HD quality\n\n"
+            "📦 Maximum final file size: 45 MB",
+            reply_markup=keyboard,
+        )
+
+
+# =========================
+# VIDEO QUALITY SELECTION
+# =========================
+
+async def quality_choice(update: Update, context: ContextTypes.DEFAULT_TYPE):
+
+    query = update.callback_query
+    await query.answer()
+
+    user_id = query.from_user.id
+
+    quality = int(query.data.replace("quality_", ""))
+
+    if quality not in VIDEO_QUALITIES:
+        return
+
+    pending = get_pending(user_id)
+
+    if not pending:
+
+        await query.message.reply_text(
+            "Your link has expired. Please send it again."
+        )
+        return
+
+    url, old_quality = pending
+
+    save_quality(user_id, quality)
 
     free, expiry = get_user(user_id)
     premium = expiry > int(time.time())
 
-    if choice == "video" and not premium and free >= 2:
+    # Payment required after 2 free videos.
+
+    if not premium and free >= 2:
+
         keyboard = InlineKeyboardMarkup([
-            [InlineKeyboardButton(
-                "Pay 7 ⭐ for one video",
-                callback_data="buy_single",
-            )],
-            [InlineKeyboardButton(
-                "💎 Premium plans",
-                callback_data="show_plans",
-            )],
+            [
+                InlineKeyboardButton(
+                    "⭐ Pay 7 Stars",
+                    callback_data="buy_single",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    "💎 Premium Plans",
+                    callback_data="show_plans",
+                )
+            ],
         ])
+
         await query.message.reply_text(
+            f"🎬 Selected quality: {quality}p\n\n"
             "Your 2 lifetime free video downloads are finished.\n\n"
-            "Pay 7 Stars for this video, or choose a premium plan.",
+            "Pay 7 Stars for this video or choose a premium plan.",
             reply_markup=keyboard,
         )
+
         return
 
-    if choice not in ("audio", "video"):
-        return
-
-    await query.message.reply_text("⏳ Processing your download...")
+    await query.message.reply_text(
+        f"⏳ Downloading your {quality}p video..."
+    )
 
     success = await deliver(
         context,
         query.message.chat_id,
         url,
-        audio=(choice == "audio"),
+        audio=False,
+        quality=quality,
     )
 
     if success:
-        if choice == "video" and not premium:
+
+        if not premium:
+
             with connect() as con:
                 con.execute(
-                    "UPDATE users SET free_videos=free_videos+1 WHERE user_id=?",
+                    """
+                    UPDATE users
+                    SET free_videos = free_videos + 1
+                    WHERE user_id=?
+                    """,
                     (user_id,),
                 )
+
         clear_url(user_id)
 
 
+# =========================
+# BUY ONE VIDEO
+# =========================
+
 async def buy_single(update: Update, context: ContextTypes.DEFAULT_TYPE):
+
     query = update.callback_query
     await query.answer()
 
     user_id = query.from_user.id
-    url = get_url(user_id)
 
-    if not url:
-        await query.message.reply_text("Please send your video link again.")
+    pending = get_pending(user_id)
+
+    if not pending:
+
+        await query.message.reply_text(
+            "Please send your video link again."
+        )
         return
+
+    url, quality = pending
 
     token = uuid.uuid4().hex
 
     with connect() as con:
         con.execute(
-            "INSERT INTO purchases(token,user_id,url) VALUES(?,?,?)",
-            (token, user_id, url),
+            """
+            INSERT INTO purchases(token, user_id, url, quality)
+            VALUES(?, ?, ?, ?)
+            """,
+            (token, user_id, url, quality),
         )
 
     await query.message.reply_invoice(
         title="One video download",
-        description="Payment for one video download.",
+        description=f"One video download at {quality}p.",
         payload=f"single:{token}",
         provider_token="",
         currency="XTR",
-        prices=[LabeledPrice("One video", SINGLE_VIDEO_PRICE)],
+        prices=[
+            LabeledPrice(
+                "One video",
+                SINGLE_VIDEO_PRICE,
+            )
+        ],
     )
 
 
+# =========================
+# PREMIUM PLANS
+# =========================
+
 async def show_plans(update: Update, context: ContextTypes.DEFAULT_TYPE):
+
     query = update.callback_query
     await query.answer()
 
     buttons = [
-        [InlineKeyboardButton(
-            f"{days} days — {stars} ⭐",
-            callback_data=f"plan_{key}",
-        )]
+        [
+            InlineKeyboardButton(
+                f"{days} days — {stars} ⭐",
+                callback_data=f"plan_{key}",
+            )
+        ]
         for key, (days, stars) in PLANS.items()
     ]
 
     await query.message.reply_text(
-        "Choose your premium plan:",
+        "💎 Choose your premium plan:",
         reply_markup=InlineKeyboardMarkup(buttons),
     )
 
 
 async def plan_payment(update: Update, context: ContextTypes.DEFAULT_TYPE):
+
     query = update.callback_query
     await query.answer()
 
     key = query.data.replace("plan_", "", 1)
+
     if key not in PLANS:
         return
 
@@ -392,22 +679,36 @@ async def plan_payment(update: Update, context: ContextTypes.DEFAULT_TYPE):
         payload=f"premium:{days}",
         provider_token="",
         currency="XTR",
-        prices=[LabeledPrice(f"{days}-day Premium", stars)],
+        prices=[
+            LabeledPrice(
+                f"{days}-day Premium",
+                stars,
+            )
+        ],
     )
 
 
+# =========================
+# PAYMENT VERIFICATION
+# =========================
+
 async def precheckout(update: Update, context: ContextTypes.DEFAULT_TYPE):
+
     q = update.pre_checkout_query
     payload = q.invoice_payload
+
     valid = False
 
     if payload.startswith("single:"):
+
         token = payload.split(":", 1)[1]
+
         with connect() as con:
             row = con.execute(
                 "SELECT user_id FROM purchases WHERE token=?",
                 (token,),
             ).fetchone()
+
         valid = (
             row is not None
             and row[0] == q.from_user.id
@@ -416,29 +717,43 @@ async def precheckout(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
     elif payload.startswith("premium:"):
+
         try:
+
             days = int(payload.split(":", 1)[1])
+
             valid = (
-                days in [p[0] for p in PLANS.values()]
+                str(days) in PLANS
                 and q.currency == "XTR"
                 and q.total_amount == PLANS[str(days)][1]
             )
+
         except (ValueError, KeyError):
             valid = False
 
     await q.answer(
         ok=valid,
-        error_message=None if valid else "Payment details could not be verified.",
+        error_message=(
+            None if valid
+            else "Payment details could not be verified."
+        ),
     )
 
 
+# =========================
+# SUCCESSFUL PAYMENT
+# =========================
+
 async def successful_payment(update: Update, context: ContextTypes.DEFAULT_TYPE):
+
     payment = update.message.successful_payment
+
     user_id = update.effective_user.id
     payload = payment.invoice_payload
     charge_id = payment.telegram_payment_charge_id
 
     with connect() as con:
+
         existing = con.execute(
             "SELECT 1 FROM payments WHERE charge_id=?",
             (charge_id,),
@@ -453,40 +768,86 @@ async def successful_payment(update: Update, context: ContextTypes.DEFAULT_TYPE)
         )
 
     if payload.startswith("single:"):
+
         token = payload.split(":", 1)[1]
 
         with connect() as con:
+
             row = con.execute(
-                "SELECT user_id,url FROM purchases WHERE token=?",
+                """
+                SELECT user_id, url, quality
+                FROM purchases
+                WHERE token=?
+                """,
                 (token,),
             ).fetchone()
-            con.execute("DELETE FROM purchases WHERE token=?", (token,))
 
-        if not row or row[0] != user_id or payment.total_amount != SINGLE_VIDEO_PRICE:
-            await update.message.reply_text("Payment received, but purchase verification failed. Contact support.")
+            if row and row[0] == user_id:
+                con.execute(
+                    "DELETE FROM purchases WHERE token=?",
+                    (token,),
+                )
+
+        if (
+            not row
+            or row[0] != user_id
+            or payment.currency != "XTR"
+            or payment.total_amount != SINGLE_VIDEO_PRICE
+        ):
+
+            await update.message.reply_text(
+                "Payment received, but purchase verification failed. "
+                "Please contact support."
+            )
             return
 
-        await update.message.reply_text("⭐ Payment successful! Preparing your video...")
-        await deliver(context, update.effective_chat.id, row[1], audio=False)
+        await update.message.reply_text(
+            "⭐ Payment successful! Preparing your video..."
+        )
+
+        await deliver(
+            context,
+            update.effective_chat.id,
+            row[1],
+            audio=False,
+            quality=row[2],
+        )
+
         clear_url(user_id)
         return
 
     if payload.startswith("premium:"):
+
         try:
+
             days = int(payload.split(":", 1)[1])
-            if days not in [p[0] for p in PLANS.values()]:
+
+            if str(days) not in PLANS:
                 raise ValueError()
+
+            if (
+                payment.currency != "XTR"
+                or payment.total_amount != PLANS[str(days)][1]
+            ):
+                raise ValueError()
+
         except ValueError:
-            await update.message.reply_text("Payment received, but the plan could not be verified. Contact support.")
+
+            await update.message.reply_text(
+                "Payment received, but the plan could not be verified. "
+                "Please contact support."
+            )
             return
 
         now = int(time.time())
 
         with connect() as con:
+
             con.execute(
                 "INSERT OR IGNORE INTO users(user_id) VALUES(?)",
                 (user_id,),
             )
+
             old = con.execute(
                 "SELECT premium_until FROM users WHERE user_id=?",
                 (user_id,),
@@ -495,38 +856,60 @@ async def successful_payment(update: Update, context: ContextTypes.DEFAULT_TYPE)
             new_expiry = max(now, old) + days * 86400
 
             con.execute(
-                "UPDATE users SET premium_until=? WHERE user_id=?",
+                """
+                UPDATE users
+                SET premium_until=?
+                WHERE user_id=?
+                """,
                 (new_expiry, user_id),
             )
 
         await update.message.reply_text(
-            f"🎉 Premium activated for {days} days!\n"
+            f"🎉 Premium activated for {days} days!\n\n"
             "You now have unlimited video downloads while active."
         )
 
 
+# =========================
+# ACCOUNT AND HELP
+# =========================
+
 async def plans_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+
     buttons = [
-        [InlineKeyboardButton(
-            f"{days} days — {stars} ⭐",
-            callback_data=f"plan_{key}",
-        )]
+        [
+            InlineKeyboardButton(
+                f"{days} days — {stars} ⭐",
+                callback_data=f"plan_{key}",
+            )
+        ]
         for key, (days, stars) in PLANS.items()
     ]
 
     await update.message.reply_text(
-        "Choose your premium plan:",
+        "💎 Choose your premium plan:",
         reply_markup=InlineKeyboardMarkup(buttons),
     )
 
 
 async def myplan(update: Update, context: ContextTypes.DEFAULT_TYPE):
+
     free, expiry = get_user(update.effective_user.id)
 
     if expiry > int(time.time()):
-        date = time.strftime("%d-%m-%Y", time.localtime(expiry))
-        message = f"💎 Premium active!\nExpiry date: {date}"
+
+        date = time.strftime(
+            "%d-%m-%Y",
+            time.localtime(expiry),
+        )
+
+        message = (
+            "💎 Premium active!\n"
+            f"Expiry date: {date}"
+        )
+
     else:
+
         message = (
             "Your plan: Free\n"
             f"Lifetime free videos used: {free}/2"
@@ -536,15 +919,25 @@ async def myplan(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+
     await update.message.reply_text(
+        "📖 LINK2DOWNLOAD HELP\n\n"
         "/start — Start bot\n"
         "/plans — Premium plans\n"
-        "/myplan — Check your plan\n"
-        "/help — Help"
+        "/myplan — Check your account\n"
+        "/help — Help\n\n"
+        "🎵 Audio downloads are free.\n"
+        "🎬 Video downloads support 360p, 480p and 720p.\n"
+        "📦 Maximum final file size: 45 MB."
     )
 
 
+# =========================
+# MAIN
+# =========================
+
 def main():
+
     setup_db()
 
     app = Application.builder().token(BOT_TOKEN).build()
@@ -554,39 +947,70 @@ def main():
     app.add_handler(CommandHandler("myplan", myplan))
     app.add_handler(CommandHandler("help", help_command))
 
-    app.add_handler(PreCheckoutQueryHandler(precheckout))
-    app.add_handler(MessageHandler(
-        filters.SUCCESSFUL_PAYMENT,
-        successful_payment,
-    ))
+    app.add_handler(
+        PreCheckoutQueryHandler(precheckout)
+    )
 
-    app.add_handler(CallbackQueryHandler(
-        download_choice,
-        pattern="^(audio|video)$",
-    ))
-    app.add_handler(CallbackQueryHandler(
-        buy_single,
-        pattern="^buy_single$",
-    ))
-    app.add_handler(CallbackQueryHandler(
-        show_plans,
-        pattern="^show_plans$",
-    ))
-    app.add_handler(CallbackQueryHandler(
-        plan_payment,
-        pattern="^plan_",
-    ))
-    app.add_handler(MessageHandler(
-    filters.Regex(r"^(🎵 Audio Download|🎬 Video Download|💎 Premium Plans|👤 My Account)$"),
-    menu_buttons,
-))
+    app.add_handler(
+        MessageHandler(
+            filters.SUCCESSFUL_PAYMENT,
+            successful_payment,
+        )
+    )
 
-    app.add_handler(MessageHandler(
-        filters.TEXT & ~filters.COMMAND,
-        receive_link,
-    ))
+    app.add_handler(
+        CallbackQueryHandler(
+            download_choice,
+            pattern="^(audio|video)$",
+        )
+    )
 
-    print("Videos Load Bot is running!")
+    app.add_handler(
+        CallbackQueryHandler(
+            quality_choice,
+            pattern="^quality_(360|480|720)$",
+        )
+    )
+
+    app.add_handler(
+        CallbackQueryHandler(
+            buy_single,
+            pattern="^buy_single$",
+        )
+    )
+
+    app.add_handler(
+        CallbackQueryHandler(
+            show_plans,
+            pattern="^show_plans$",
+        )
+    )
+
+    app.add_handler(
+        CallbackQueryHandler(
+            plan_payment,
+            pattern="^plan_",
+        )
+    )
+
+    app.add_handler(
+        MessageHandler(
+            filters.Regex(
+                r"^(🎵 Audio Download|🎬 Video Download|💎 Premium Plans|👤 My Account)$"
+            ),
+            menu_buttons,
+        )
+    )
+
+    app.add_handler(
+        MessageHandler(
+            filters.TEXT & ~filters.COMMAND,
+            receive_link,
+        )
+    )
+
+    print("Link2Download Bot is running!")
+
     app.run_polling()
 
 

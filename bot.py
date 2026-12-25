@@ -239,6 +239,20 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             resize_keyboard=True
         )
     )
+    async def menu_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+
+    if text in ["🎵 Audio Download", "🎬 Video Download"]:
+        await update.message.reply_text(
+            "🔗 Please send your video link first.\n\n"
+            "After receiving the link, I'll show you Audio and Video options."
+        )
+
+    elif text == "💎 Premium Plans":
+        await plans_command(update, context)
+
+    elif text == "👤 My Account":
+        await myplan(update, context)
 
 
 async def receive_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -563,6 +577,10 @@ def main():
         plan_payment,
         pattern="^plan_",
     ))
+    app.add_handler(MessageHandler(
+    filters.Regex(r"^(🎵 Audio Download|🎬 Video Download|💎 Premium Plans|👤 My Account)$"),
+    menu_buttons,
+))
 
     app.add_handler(MessageHandler(
         filters.TEXT & ~filters.COMMAND,

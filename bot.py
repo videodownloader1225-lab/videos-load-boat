@@ -239,7 +239,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             resize_keyboard=True
         )
     )
-    async def menu_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def menu_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text
 
     if text in ["🎵 Audio Download", "🎬 Video Download"]:
@@ -253,8 +253,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     elif text == "👤 My Account":
         await myplan(update, context)
-
-
+        
 async def receive_link(update: Update, context: ContextTypes.DEFAULT_TYPE):
     url = update.message.text.strip()
 

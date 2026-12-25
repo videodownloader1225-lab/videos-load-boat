@@ -215,15 +215,28 @@ async def deliver(context, chat_id, url, audio=False):
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    keyboard = [
+        ["🎵 Audio Download", "🎬 Video Download"],
+        ["💎 Premium Plans", "👤 My Account"],
+    ]
+
     await update.message.reply_text(
-        "Welcome to Videos Load Bot! 🎬\n\n"
-        "Send a supported public video link.\n\n"
-        "🎵 Audio: Free and unlimited\n"
-        "🎬 Video: First 2 successful downloads free for life\n"
-        "⭐ After that: 7 Stars for one video\n"
-        "💎 Premium: Unlimited videos while active\n\n"
-        "Use /plans for premium plans.\n"
-        "Use /myplan to check your account."
+        "🎬 VIDEOS LOAD BOT\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        "Welcome! 👋\n"
+        "Download your favourite videos and audio easily.\n\n"
+        "🎵 Audio Download\n"
+        "✅ Free and unlimited\n\n"
+        "🎬 Video Download\n"
+        "🎁 First 2 videos free for lifetime\n"
+        "⭐ After that: 7 Stars per video\n\n"
+        "💎 Premium Membership\n"
+        "Unlimited videos while your plan is active.\n\n"
+        "Choose an option below to get started!",
+        reply_markup=ReplyKeyboardMarkup(
+            keyboard,
+            resize_keyboard=True
+        )
     )
 
 

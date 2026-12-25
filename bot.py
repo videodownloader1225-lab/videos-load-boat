@@ -381,10 +381,27 @@ async def menu_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if text in ("🎵 Audio Download", "🎬 Video Download"):
 
-        await update.message.reply_text(
-            "🔗 Please send your video link first.\n\n"
-            "Then choose whether you want audio or video."
+        if text == "🎵 Audio Download":
+            context.user_data["download_type"] = "audio"
+            message = "🎵 Please paste your audio link here."
+
+        else:
+            context.user_data["download_type"] = "video"
+            message = "🎬 Please paste your video link here."
+
+        keyboard = ReplyKeyboardMarkup(
+            [["↩️ Main Menu"]],
+            resize_keyboard=True
         )
+
+        await update.message.reply_text(
+            message,
+            reply_markup=keyboard
+        )
+
+    elif text == "↩️ Main Menu":
+
+        await start(update, context)
 
     elif text == "💎 Premium Plans":
 
